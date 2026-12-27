@@ -109,6 +109,35 @@ def _name_similarity(left: str, right: str) -> float:
     return max(direct, reordered)
 
 
+NAME_SIMILARITY_FLOOR = 0.78
+SURNAME_SIMILARITY_FLOOR = 0.7
+
+
+def _surname_similarity(left: str, right: str) -> float:
+    """How much the last word of `left` resembles any word of `right`.
+
+    Compared with every word, not only the last, so a name typed surname-first still matches.
+    """
+    left_tokens = _normalize_name(left).split()
+    right_tokens = _normalize_name(right).split()
+    if not left_tokens or not right_tokens:
+        return 0.0
+    return max(SequenceMatcher(None, left_tokens[-1], token).ratio() for token in right_tokens)
+
+
+def _may_be_same_person(left: str, right: str) -> bool:
+    """Whether a new name is close enough to a stored one to ask about.
+
+    The whole-string score alone is not enough: a long shared first name carries two unrelated
+    surnames past the floor, and the import then asks about two strangers.
+    """
+    return (
+        _name_similarity(left, right) >= NAME_SIMILARITY_FLOOR
+        and max(_surname_similarity(left, right), _surname_similarity(right, left))
+        >= SURNAME_SIMILARITY_FLOOR
+    )
+
+
 class GraphRepository:
     def __init__(self, db: Database):
         self.db = db
@@ -456,8 +485,8 @@ class GraphRepository:
                 ).fetchall()
                 similar = []
                 for person in people:
-                    similarity = _name_similarity(person["full_name"], full_name)
-                    if similarity >= 0.78:
+                    if _may_be_same_person(person["full_name"], full_name):
+                        similarity = _name_similarity(person["full_name"], full_name)
                         similar.append({**person, "similarity": similarity})
                 similar.sort(key=lambda person: person["similarity"], reverse=True)
                 similar = similar[:5]
