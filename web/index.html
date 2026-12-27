@@ -3790,6 +3790,30 @@ window.addEventListener("popstate", () => {
   if ($("drawer").classList.contains("open")) closeDrawer();
 });
 
+// The whole record as markdown, to paste into a note or a prompt. Empty fields and sections are left out.
+function personMarkdown(p) {
+  const has = v => v != null && String(v).trim() !== "";
+  const row = (label, v) => has(v) ? [`- **${label}:** ${String(v).trim().replace(/\s*\n\s*/g, " ")}`] : [];
+  const section = (title, rows) => rows.length ? [`## ${title}\n\n${rows.join("\n")}`] : [];
+  const span = a => [a.since, a.until].filter(has).join(" to ");
+  return [
+    `# ${p.name}`,
+    ...section("Profile", [
+      ...row("Organization", p.org), ...row("Role", p.role), ...row("City", p.city), ...row("Country", p.country),
+      ...row("Born", p.birthdate || p.birthdayMd), ...row("Met", [p.metWhere, p.metWhen].filter(has).join(", ")),
+      ...row("LinkedIn", p.linkedinUrl), ...row("Last contact", p.lastContact),
+      ...row("Call every", p.callEvery ? `${p.callEvery} days` : null), ...row("Next call", p.callDueOn),
+    ]),
+    ...(has(p.summary) ? [`## Summary\n\n${p.summary.trim()}`] : []),
+    ...section("Identifiers", p.identifiers.flatMap(i => row(i.kind, i.value))),
+    ...section("Facts", p.facts.flatMap(f => row(f.key, [f.value ?? f.num, f.date && `(${f.date})`].filter(has).join(" ")))),
+    ...section("Affiliations", p.affiliations.flatMap(a =>
+      row(a.org_name, [a.role, span(a)].filter(has).join(", ") || "member"))),
+    ...section("Interactions", p.interactions.flatMap(i =>
+      row(i.happened_on, [i.channel, i.summary].filter(has).join(": ") || "logged"))),
+  ].join("\n\n") + "\n";
+}
+
 function renderDrawer(p) {
   const d = $("drawer");
   if (creating) return renderForm();
@@ -3979,6 +4003,7 @@ function renderDrawer(p) {
       <div id="derr" class="msg-err"></div>
     </div>
     <div class="dr-foot">
+      <button class="btn btn-ghost" id="copyMdBtn" title="Copy the whole record as markdown">Copy as markdown</button>
       <button class="btn btn-ghost btn-icon" id="delBtn" title="Delete record">
         <svg class="icon" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v5M14 11v5"/></svg></button>
     </div>`;
@@ -4004,6 +4029,11 @@ function renderDrawer(p) {
     try { await navigator.clipboard.writeText(btn.dataset.copy); toast("copied"); }
     catch { toast("copy failed — select the text manually", "err"); }
   });
+
+  $("copyMdBtn").onclick = async () => {
+    try { await navigator.clipboard.writeText(personMarkdown(p)); toast("copied"); }
+    catch { toast("copy failed", "err"); }
+  };
 
   // Delete only this person. Cascades remove their links, identifiers,
   // affiliations, facts, and interactions. Other people remain untouched.
