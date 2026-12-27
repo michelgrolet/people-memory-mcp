@@ -6,6 +6,8 @@ All notable changes to People Memory are documented here.
 
 ### Added
 
+- **Copy as markdown.** A button on a person's card copies the whole record: profile, summary,
+  identifiers, facts, affiliations and interactions.
 - **Call cadence.** A person can carry how often you want to actually talk to them, in days. The
   clock reads the interactions: a call, a video call or time spent in person resets it, a message
   does not. The dashboard shows the state on the card and lists who is due under Insights, with a
