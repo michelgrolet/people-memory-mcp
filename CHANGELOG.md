@@ -6,6 +6,9 @@ All notable changes to People Memory are documented here.
 
 ### Added
 
+- **LinkedIn updates land.** A new employer, job title or profile URL brought by the LinkedIn sync
+  is applied to the known contact instead of asking on every run. The previous job goes to the
+  summary and the previous URL stays an identifier.
 - **Call cadence.** A person can carry how often you want to actually talk to them, in days. The
   clock reads the interactions: a call, a video call or time spent in person resets it, a message
   does not. The dashboard shows the state on the card and lists who is due under Insights, with a

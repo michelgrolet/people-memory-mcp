@@ -97,6 +97,10 @@ def _normalize_identifier(value: str) -> str:
     return value.strip().lower()
 
 
+# What the LinkedIn sync may change on a known contact without asking.
+LINKEDIN_OWNED = frozenset({"current_org", "current_role", "linkedin_url"})
+
+
 def _name_similarity(left: str, right: str) -> float:
     left_normalized = _normalize_name(left)
     right_normalized = _normalize_name(right)
@@ -500,7 +504,11 @@ class GraphRepository:
                     for key, value in fields.items()
                     if value is not None and _conflicts_with(key, existing.get(key), value)
                 }
-                if conflicts and not overwrite:
+                # LinkedIn is where a job title, an employer and a profile URL come from, so when
+                # the sync brings a new one the stored value is stale, not contradicted. Anything
+                # else in conflict, or the same change from any other source, still asks.
+                follows = source == "linkedin" and conflicts.keys() <= LINKEDIN_OWNED
+                if conflicts and not overwrite and not follows:
                     return {
                         "status": "needs_confirmation",
                         "reason": (
@@ -509,6 +517,26 @@ class GraphRepository:
                         "person": candidates[0],
                         "conflicts": conflicts,
                     }
+                if conflicts and follows and not overwrite:
+                    previous = " at ".join(
+                        existing[key]
+                        for key in ("current_role", "current_org")
+                        if existing[key]
+                    )
+                    if previous and conflicts.keys() & {"current_org", "current_role"}:
+                        note = f"Previously {previous} (LinkedIn)"
+                        stored = existing["summary"]
+                        fields["summary"] = f"{stored}\n{note}" if stored else note
+                    if "linkedin_url" in conflicts:
+                        # The old URL stays an identifier: an older export still finds this person.
+                        conn.execute(
+                            """
+                            insert into identifiers (person_id, kind, value, source)
+                            values (%s, 'linkedin', %s, %s)
+                            on conflict (kind, value) do nothing
+                            """,
+                            (person_id, _normalize_identifier(existing["linkedin_url"]), source),
+                        )
                 updates = {key: value for key, value in fields.items() if value is not None}
                 if updates:
                     assignments = sql.SQL(", ").join(
