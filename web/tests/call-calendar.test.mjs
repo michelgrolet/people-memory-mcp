@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calendar, move, destinations, searchPeople, withCadence } from "../calls.mjs";
+import { calendar, move, scheduleOnce, destinations, searchPeople, withCadence } from "../calls.mjs";
 
 const contact = (id, fields = {}) => ({id, full_name: "Test " + id, ...fields});
 const slot = (id, day, base = "/") => ({id, day, base});
@@ -82,4 +82,36 @@ test("adding a cadence keeps the one-off date until the next real call", () => {
 test("a contact outside the queue gets a first date based on their last conversation", () => {
   const p = withCadence(contact(1,{last_call:"2027-03-20"}),9);
   assert.deepEqual(dates(calendar([p],[],today)), ["2027-03-29"]);
+});
+
+test("booking once reserves the day and shifts only consecutive occupied days", () => {
+  const people = [1,2,3,4].map(id => contact(id));
+  const rows = calendar(people, [slot(1,today),slot(2,"2027-03-28"),slot(3,"2027-03-31")],today);
+  const items = scheduleOnce(rows,people[3],today);
+  const booked = calendar(people,items,today);
+  assert.deepEqual(ids(booked),[4,1,2,3]);
+  assert.deepEqual(dates(booked),[today,"2027-03-28","2027-03-29","2027-03-31"]);
+  people[3].last_call = today;
+  assert.deepEqual(ids(calendar(people,items,today)),[1,2,3]);
+  assert.equal(people[3].call_every_days,undefined);
+});
+
+test("choosing a new date moves the pending one-time call without duplicating it", () => {
+  const person = contact(1,{last_call:"2027-03-01"});
+  const booked = calendar([person],scheduleOnce([],person,today),today);
+  const items = scheduleOnce(booked,person,"2027-04-04");
+  assert.deepEqual(dates(calendar([person],items,today)),["2027-04-04"]);
+});
+
+test("a one-time call can be moved and removed independently of a recurring call", () => {
+  const person = contact(1,{call_every_days:7,call_due_on:"2027-04-03"});
+  const rows = calendar([person],[],today);
+  const items = scheduleOnce(rows,person,today);
+  const both = calendar([person],items,today);
+  assert.deepEqual(dates(both),[today,"2027-04-03"]);
+  assert.equal(move(both,0,1)[1].extra,true);
+  const changed = scheduleOnce(both,person,"2027-04-10");
+  assert.deepEqual(dates(calendar([person],changed,today)),["2027-04-03","2027-04-10"]);
+  assert.deepEqual(dates(calendar([person],changed.filter(i => !i.extra),today)),["2027-04-03"]);
+  assert.equal(person.call_every_days,7);
 });

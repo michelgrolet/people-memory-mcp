@@ -5,10 +5,13 @@ const stamp = p => [p.last_call, p.call_every_days].join("/");
 // A saved date belongs to one occurrence. A new conversation or cadence retires it.
 // Slot arithmetic uses date-only UTC values, even across daylight saving changes.
 export function calendar(people, items, today) {
-  const saved = new Map(items.map(item => [item.id, item]));
+  const saved = new Map(), extras = new Map();
+  for (const item of items) (item.extra ? extras : saved).set(item.id, item);
   const rows = [];
   for (const p of people) {
     if (p.deceased || p.kind === "agent") continue;
+    const extra = extras.get(p.id);
+    if (extra) rows.push({p, day:extra.day, reserved:true, extra:true});
     const item = saved.get(p.id);
     // Adding a cadence to a one-off keeps its booked first date.
     const current = item && (item.base === stamp(p) || item.base === [p.last_call,null].join("/"));
@@ -26,9 +29,27 @@ export function calendar(people, items, today) {
 }
 
 export function move(rows, from, to) {
-  const order = rows.map(r => r.p);
+  const order = rows.slice();
   order.splice(to, 0, order.splice(from, 1)[0]);
-  return rows.map(({ day }, i) => ({ day, p: order[i] }));
+  return rows.map(({ day }, i) => ({...order[i], day}));
+}
+
+const isOnce = row => row.extra || !row.p.call_every_days;
+const asItem = ({p,day,extra}) => extra ? {id:p.id,day,extra:true} : {id:p.id,day,base:stamp(p)};
+
+// A contact may have both a regular call and one independently movable one-off.
+// Reserve the chosen date first, then shift only the occupied days up to the next gap.
+export function scheduleOnce(rows, person, day) {
+  const others = rows.filter(row => row.p.id !== person.id || !isOnce(row));
+  const index = others.findIndex(row => row.day >= day);
+  others.splice(index < 0 ? others.length : index, 0, {p:person,day,extra:!!person.call_every_days});
+  let next = day;
+  return others.map(row => {
+    if (row.day < day) return asItem(row);
+    const assigned = row.day < next ? next : row.day;
+    next = plusDay(assigned);
+    return asItem({...row,day:assigned});
+  });
 }
 
 // WhatsApp linked-device IDs can look like international numbers. Only use a
@@ -133,8 +154,15 @@ export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll })
       <form hidden>
         <fieldset>
           <div class="choice"><b></b><button type="button" class="btn btn-ghost cancel">${t("Annuler","Cancel")}</button></div>
+          <div class="modes" role="group" aria-label="${t("Type d’appel","Call type")}">
+            <button type="button" class="btn" data-mode="once">${t("Appel unique","One-time call")}</button>
+            <button type="button" class="btn" data-mode="repeat">${t("Récurrence","Recurring")}</button>
+          </div>
+          <label class="once" hidden>${t("Date de l’appel","Call date")} <input type="date" name="day" required disabled></label>
+          <div class="repeat">
           <div class="presets">${[7,14,30,60].map(n => `<button type="button" class="btn" data-days="${n}">${n} ${t("j","d")}</button>`).join("")}</div>
           <label>${t("Tous les","Every")} <input type="number" inputmode="numeric" name="days" min="1" max="36500" step="1" required> ${t("jours","days")}</label>
+          </div>
           <output aria-live="polite"></output>
           <button type="submit" class="btn btn-primary"></button>
         </fieldset>
@@ -160,15 +188,16 @@ export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll })
     renderedDay = today();
     rows = calendar(people, items, renderedDay);
     root.querySelector("small").textContent = rows.length;
-    list.innerHTML = rows.map(({p,day},i) => {
+    list.innerHTML = rows.map((row,i) => {
+      const {p,day} = row;
       const {tel,wa} = destinations(numbers.get(p.id) || [], state.routes?.[p.id]);
       const name = esc(p.full_name);
       const label = day === renderedDay ? t("Aujourd’hui","Today") :
         day === plusDay(renderedDay) ? t("Demain","Tomorrow") : date(day,{weekday:"short"});
       const contact = wa ? "WhatsApp" : tel ? t("Téléphone","Phone") : t("Numéro manquant","No number");
       const link = tel ? `<a class="contact" href="${wa || tel}" referrerpolicy="no-referrer">` : '<div class="contact">';
-      const frequency = p.call_every_days === 1 ? t("chaque jour","daily")
-        : p.call_every_days ? t("tous les ","every ") + p.call_every_days + t(" j","d") : t("une fois","once");
+      const frequency = isOnce(row) ? t("une fois","once") : p.call_every_days === 1 ? t("chaque jour","daily")
+        : t("tous les ","every ") + p.call_every_days + t(" j","d");
       return `<li data-i="${i}" class="${day === renderedDay ? "now" : ""}">
         <time datetime="${day}">${label}<b>${short(day)}</b></time>
         <div class="entry">
@@ -176,7 +205,7 @@ export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll })
           ${link}<strong>${name}</strong><span class="${wa ? "wa" : ""}">${contact}</span><span class="frequency"> · ${frequency}</span>${tel ? "</a>" : "</div>"}
           ${wa ? `<a class="dial" href="${tel}" aria-label="${t("Téléphoner à","Phone")} ${name}">${call}</a>` : ""}
           <button class="done" aria-label="${t("Appel fait avec","Log call with")} ${name}"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m7 12 3 3 7-7"/></svg></button>
-          ${!p.call_every_days ? `<button class="remove" aria-label="${t("Retirer","Remove")} ${name}">×</button>` : ""}
+          ${isOnce(row) ? `<button class="remove" aria-label="${t("Retirer","Remove")} ${name}">×</button>` : ""}
         </div></li>`;
     }).join("");
     if (selected) updatePreview();
@@ -206,6 +235,7 @@ export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll })
   const matches = picker.querySelector(".matches");
   const form = picker.querySelector("form");
   const interval = form.elements.days;
+  const onceDate = form.elements.day;
   const submit = form.querySelector("[type=submit]");
   const preview = form.querySelector("output");
   const hint = picker.querySelector(".hint");
@@ -286,17 +316,45 @@ export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll })
     form.hidden = false;
     form.querySelector("b").textContent = p.full_name;
     interval.value = p.call_every_days || 14;
-    submit.textContent = p.call_every_days ? t("Enregistrer","Save") : t("Ajouter la récurrence","Add recurring call");
+    onceDate.min = p.last_call === today() ? plusDay(today()) : today();
+    onceDate.value = pendingOnce()?.day || onceDate.min;
+    setMode("repeat");
+  }
+
+  function pendingOnce() {
+    return rows.find(row => row.p.id === selected.id && isOnce(row));
+  }
+
+  function setMode(mode) {
+    for (const button of form.querySelectorAll("[data-mode]")) {
+      button.setAttribute("aria-pressed",button.dataset.mode === mode);
+    }
+    interval.disabled = form.querySelector(".repeat").hidden = mode === "once";
+    onceDate.disabled = form.querySelector(".once").hidden = mode !== "once";
+    hint.textContent = "";
     updatePreview();
   }
 
   function proposed() {
     const p = withCadence(selected, interval.valueAsNumber);
     const next = people.filter(other => other.id !== p.id).concat(p);
-    return calendar(next, state.items, today()).find(r => r.p.id === p.id);
+    return calendar(next, state.items, today()).find(r => r.p.id === p.id && !r.extra);
   }
 
   function updatePreview() {
+    if (!onceDate.disabled) {
+      onceDate.min = selected.last_call === today() ? plusDay(today()) : today();
+      const current = pendingOnce();
+      submit.textContent = current ? t("Déplacer l’appel","Move call") : t("Ajouter l’appel unique","Add one-time call");
+      submit.disabled = !onceDate.validity.valid || onceDate.value === current?.day;
+      const occupied = rows.some(r => r !== current && r.day === onceDate.value);
+      preview.textContent = !onceDate.validity.valid ? t("Choisis une date disponible.","Choose a valid date.")
+        : current?.day === onceDate.value ? t("Appel déjà prévu ce jour. Choisis une autre date pour le déplacer.","Already scheduled. Choose another date to move it.")
+        : occupied ? t("L’appel prévu ce jour sera décalé au lendemain.","The scheduled call will move to the next day.")
+        : t("Un seul appel à cette date.","One call on this date.");
+      return;
+    }
+    submit.textContent = selected.call_every_days ? t("Enregistrer","Save") : t("Ajouter la récurrence","Add recurring call");
     for (const button of form.querySelectorAll("[data-days]")) {
       button.setAttribute("aria-pressed", button.dataset.days === interval.value);
     }
@@ -305,8 +363,9 @@ export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll })
       ? t("Prochain appel le ","Next call on ") + date(proposed().day,{day:"numeric",month:"long",year:"numeric"})
       : t("Choisis un nombre entier de jours.","Choose a whole number of days.");
   }
-  interval.oninput = updatePreview;
+  onceDate.oninput = interval.oninput = updatePreview;
   form.onclick = e => {
+    if (e.target.dataset.mode) setMode(e.target.dataset.mode);
     if (e.target.dataset.days) {
       interval.value = e.target.dataset.days;
       updatePreview();
@@ -322,18 +381,25 @@ export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll })
   };
   form.onsubmit = e => {
     e.preventDefault();
-    if (busy || !selected || submit.disabled) return;
-    const {p,day} = proposed();
+    if (busy || !selected) return;
+    if (renderedDay !== today()) render();
+    if (submit.disabled) return;
+    const once = !onceDate.disabled;
+    const {p,day} = once ? {p:selected, day:onceDate.value} : proposed();
     change(async () => {
       form.querySelector("fieldset").disabled = true;
       try {
-        const query = sb.from("people").update({call_every_days:p.call_every_days}).eq("id",p.id);
-        const guard = selected.call_every_days == null ? query.is("call_every_days",null)
-          : query.eq("call_every_days",selected.call_every_days);
-        const saved = await guard.select("id").maybeSingle();
-        if (saved.error || !saved.data) {
-          hint.textContent = t("Fréquence non enregistrée. Relance la recherche.","Could not save. Search again.");
-          return;
+        if (once) {
+          await save({...state,items:scheduleOnce(rows,p,day)});
+        } else {
+          const query = sb.from("people").update({call_every_days:p.call_every_days}).eq("id",p.id);
+          const guard = selected.call_every_days == null ? query.is("call_every_days",null)
+            : query.eq("call_every_days",selected.call_every_days);
+          const saved = await guard.select("id").maybeSingle();
+          if (saved.error || !saved.data) {
+            hint.textContent = t("Fréquence non enregistrée. Relance la recherche.","Could not save. Search again.");
+            return;
+          }
         }
         const previous = people.find(other => other.id === p.id);
         if (previous) Object.assign(previous,p);
@@ -351,7 +417,7 @@ export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll })
     if (from === to || !rows[to]) return;
     change(async () => {
       rows = move(rows, from, to);
-      const items = rows.map(({p,day}) => ({id:p.id, day, base:stamp(p)}));
+      const items = rows.map(asItem);
       const {p,day} = rows[to];
       render(items);
       await save({...state,items});
@@ -362,11 +428,13 @@ export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll })
   list.onclick = e => {
     const button = e.target.closest(".done,.remove");
     if (!button || busy || drag) return;
-    const {p} = rows[button.closest("li").dataset.i];
+    const {p,extra} = rows[button.closest("li").dataset.i];
+    const removeItem = () => save({...state,items:state.items.filter(i =>
+      i.id !== p.id || !!i.extra !== !!extra)});
     if (button.matches(".remove")) {
       if (!confirm(t("Retirer cet appel avec ","Remove call with ") + p.full_name + " ?")) return;
       return change(async () => {
-        await save({...state,items:state.items.filter(i => i.id !== p.id)});
+        await removeItem();
         render();
       });
     }
@@ -380,6 +448,13 @@ export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll })
       if (selected?.id === p.id) resetPicker();
       p.last_call = day;
       if (p.call_every_days) p.call_due_on = new Date(Date.parse(day) + p.call_every_days * 86400000).toISOString().slice(0,10);
+      if (extra) {
+        try { await removeItem(); }
+        catch {
+          throw new Error(t("Appel enregistré. Recharge la page et retire l’appel unique avec × s’il apparaît encore.",
+            "Call logged. Reload and remove the one-time call with × if it still appears."));
+        }
+      }
       render();
       toast(t("Appel enregistré","Call logged") + " · " + p.full_name);
     });

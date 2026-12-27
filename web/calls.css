@@ -82,7 +82,12 @@ Color. Amber marks today and green identifies WhatsApp.
 #callCalendar .choice {display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:19px; overflow-wrap:anywhere}
 #callCalendar .presets {display:grid; grid-template-columns:repeat(4,1fr); gap:8px}
 #callCalendar .call-picker .btn {min-height:44px; justify-content:center; font-size:15px}
-#callCalendar .presets [aria-pressed=true] {border-color:var(--accent); color:var(--accent2); background:var(--accent-dim)}
+#callCalendar .call-picker [aria-pressed=true] {border-color:var(--accent); color:var(--accent2); background:var(--accent-dim)}
 #callCalendar .call-picker input[type=number] {text-align:center; width:94px; margin-inline:4px}
 #callCalendar .call-picker button:disabled {opacity:.55; cursor:default}
 #callCalendar .hint:not(:empty) {margin-top:10px}
+
+#callCalendar .modes {display:grid; grid-template-columns:1fr 1fr; gap:8px}
+#callCalendar .repeat:not([hidden]) {display:grid; gap:12px}
+#callCalendar .once:not([hidden]) {display:flex; align-items:center; flex-wrap:wrap; gap:8px}
+#callCalendar .once input {flex:1; min-width:155px; max-inline-size:100%}
