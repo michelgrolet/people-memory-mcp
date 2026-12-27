@@ -715,6 +715,11 @@
     border:2px solid var(--bg2);display:none;
   }
   #cleanBtn.has .dot,#callsBtn.has .dot{display:block}
+  @media(max-width:900px){
+    #top{overflow-x:auto;scrollbar-width:none}
+    #top>*{flex-shrink:0}
+    #callsBtn{order:-1}
+  }
   #callsBtn .dot{background:var(--red);color:#fff}
   @media (max-width:640px){
     #cleanModal,#callsModal{top:0;left:0;transform:none;width:100%;height:100%;max-height:none;border-radius:0}
@@ -864,6 +869,8 @@
 <!-- grolet-analytics:start --><script data-ga-id="G-JFMZ2BT6J5">/* Shared GA4 collection for grolet.fr. The tag only loads after explicit consent. */
 (() => {
  'use strict';
+ // Do not expose private telephone numbers through outbound link tracking.
+ if (/^\/calls\/?$/.test(location.pathname) || location.search === "?calls") return;
  const script = document.currentScript;
  const measurementId = script?.dataset.gaId || "G-JFMZ2BT6J5";
  if (!/^G-[A-Z0-9]+$/.test(measurementId || '')) return;
@@ -934,6 +941,7 @@
   </div>
 </div>
 
+<main id="callCalendar" hidden></main>
 <div id="app" hidden>
   <div id="stage">
     <canvas id="graph"></canvas>
@@ -1129,6 +1137,7 @@
 <div id="callsModal" role="dialog" aria-modal="true" aria-labelledby="callsModalTitle">
   <div class="md-modal-head">
     <h4 id="callsModalTitle">Calls</h4>
+    <a class="btn" href="./?calls">Calendar</a>
     <span class="cl-count" id="callsCount"></span>
     <button class="btn btn-ghost btn-icon" id="callsClose" title="Close (esc)">
       <svg class="icon" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
@@ -1518,7 +1527,10 @@ function wireMdViewField(id, title, emptyHint) {
 }
 
 // ── auth ──────────────────────────────────────────────────
+const onCalendar = /\/calls\/?$/.test(location.pathname) || location.search === "?calls";
 $("googleBtn").onclick = async () => {
+  // OAuth returns to the allow-listed origin. Keep the requested view in this tab only.
+  if (onCalendar) sessionStorage.setItem("returnToCalls", "1");
   const { error } = await sb.auth.signInWithOAuth({ provider: "google", options: { redirectTo: location.origin } });
   if (error) $("loginMsg").innerHTML = `<span style="color:var(--red)">${esc(error.message)}</span>`;
 };
@@ -1554,6 +1566,21 @@ async function start(session) {
   if (started) return;
   started = true;
   $("login").hidden = true;
+  if (sessionStorage.getItem("returnToCalls")) {
+    sessionStorage.removeItem("returnToCalls");
+    if (!onCalendar) { location.replace("./?calls"); return; }
+  }
+  if (onCalendar) {
+    $("boot").classList.remove("gone");
+    try {
+      const { showCalendar } = await import("./calls.mjs");
+      await showCalendar($("callCalendar"), { sb, esc, toast, localIso, fetchAll });
+      $("boot")?.remove();
+    } catch (e) {
+      $("boot").innerHTML = `<div class="pulse">${esc(e.message)} <a href="./?calls">Retry</a></div>`;
+    }
+    return;
+  }
   $("app").hidden = false;
   $("whoami").textContent = myEmail = session.user.email;
   $("kbdHint").textContent = IS_MAC ? "⌘K" : "Ctrl K";
@@ -1568,6 +1595,7 @@ async function start(session) {
   buildGraph();
   setupCanvas();
   wire();
+  if (location.search === "?cadences") openCallsModal();
   renderStats(); renderFilters(); renderActiveFilters(); cleanBadge(); callsBadge();
   prewarm();
   requestAnimationFrame(tick);
@@ -2372,7 +2400,7 @@ function callsBadge() {
   const due = callRows().filter(r => r.dueIn != null && r.dueIn <= 0).length;
   btn.classList.toggle("has", due > 0);
   $("callsDot").textContent = String(due);
-  btn.title = due ? `Calls: ${due} due` : "Calls";
+  btn.title = due ? `Calls: ${due} due by frequency` : "Calls";
 }
 
 // The person fields take a name from the list. Two people with one name are told apart by their
@@ -2531,7 +2559,7 @@ function closeCallsModal() {
   callsOpen = false;
 }
 function wireCallsModal() {
-  $("callsBtn").onclick = () => { closePalette(); openCallsModal(); };
+  $("callsBtn").onclick = () => { location.assign("./?calls"); };
   $("callsClose").onclick = closeCallsModal;
   $("callsScrim").addEventListener("click", () => { if (callsOpen) closeCallsModal(); });
   $("callAddForm").onsubmit = async e => {
