@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calendar, move, destinations } from "../calls.mjs";
+import { calendar, move, destinations, searchPeople, withCadence } from "../calls.mjs";
 
 const contact = (id, fields = {}) => ({id, full_name: "Test " + id, ...fields});
 const slot = (id, day, base = "/") => ({id, day, base});
@@ -54,4 +54,32 @@ test("prefer verified WhatsApp over a second phone and drop a stale preference",
   assert.deepEqual(destinations([phone,alternate],choice), {tel:"tel:+12025550100",wa:"https://wa.me/12025550100"});
   assert.deepEqual(destinations([alternate],choice), {tel:"tel:+12025550101",wa:"https://wa.me/12025550101"});
   assert.deepEqual(destinations([phone]), {tel:"tel:+12025550100",wa:null});
+});
+
+test("directory search matches either name order and ignores accents and punctuation", () => {
+  const people = [contact(1,{full_name:"Éloïse D’Aubigné"}),contact(2,{full_name:"Test Eloise"})];
+  assert.deepEqual(searchPeople(people,"aubigne Eloise").map(p=>p.id), [1]);
+  assert.deepEqual(searchPeople(people,"  ÉLOISE  ").map(p=>p.id), [1,2]);
+  assert.deepEqual(searchPeople(people,"d-aub").map(p=>p.id), [1]);
+  assert.deepEqual(searchPeople(people,"  "), []);
+});
+
+test("homonyms stay separate and non-callable entries stay out of search", () => {
+  const directory = [contact(1),contact(2),contact(3,{kind:"agent"}),contact(4,{deceased:true})]
+    .map(p => ({...p,full_name:"Alice Example"}));
+  assert.deepEqual(searchPeople(directory,"Alice").map(p=>p.id), [1,2]);
+});
+
+test("adding a cadence keeps the one-off date until the next real call", () => {
+  const p = withCadence(contact(1,{created_at:"2026-03-03T19:11:00Z"}),14);
+  const items = [slot(1,"2027-04-04")];
+  assert.equal(p.call_due_on,"2026-03-17");
+  assert.deepEqual(dates(calendar([p],items,today)), ["2027-04-04"]);
+  const called = withCadence({...p,last_call:"2027-04-04"},14);
+  assert.deepEqual(dates(calendar([called],items,today)), ["2027-04-18"]);
+});
+
+test("a contact outside the queue gets a first date based on their last conversation", () => {
+  const p = withCadence(contact(1,{last_call:"2027-03-20"}),9);
+  assert.deepEqual(dates(calendar([p],[],today)), ["2027-03-29"]);
 });

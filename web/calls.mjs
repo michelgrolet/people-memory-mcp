@@ -10,7 +10,8 @@ export function calendar(people, items, today) {
   for (const p of people) {
     if (p.deceased || p.kind === "agent") continue;
     const item = saved.get(p.id);
-    const current = item && item.base === stamp(p);
+    // Adding a cadence to a one-off keeps its booked first date.
+    const current = item && (item.base === stamp(p) || item.base === [p.last_call,null].join("/"));
     if (!current && !p.call_due_on) continue;
     rows.push({ p, day: current ? item.day : p.call_due_on, reserved: !!current });
   }
@@ -50,6 +51,33 @@ export function destinations(identifiers, preferred) {
   return { tel: "tel:+" + phone, wa: whatsapp ? "https://wa.me/" + phone : null };
 }
 
+const folded = text => text.toLowerCase().normalize("NFD").replace(/\p{M}/gu,"")
+  .replace(/œ/g,"oe").replace(/[^\p{L}\p{N}]+/gu," ").trim();
+
+export function searchPeople(directory, query) {
+  const key = folded(query);
+  if (!key) return [];
+  const parts = key.split(" ");
+  const hits = [];
+  for (const p of directory) {
+    if (p.deceased || p.kind === "agent") continue;
+    const name = folded(p.full_name);
+    if (!parts.every(word => name.includes(word))) continue;
+    const rank = name === key ? 0 : name.startsWith(key) ? 1 : name.includes(" " + key) ? 2 : 3;
+    hits.push({p, rank});
+  }
+  hits.sort((a,b) => a.rank - b.rank || a.p.full_name.localeCompare(b.p.full_name));
+  return hits.map(hit => hit.p);
+}
+
+// Match the person view so the date preview and a later reload agree.
+export function withCadence(p, days) {
+  const anchor = p.last_call || p.created_at.slice(0,10);
+  return {...p, call_every_days:days,
+    call_due_on:new Date(Date.parse(anchor) + days * 86400000).toISOString().slice(0,10)};
+}
+
+
 export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll }) {
   const settings = () => sb.from("app_settings");
   const {data, error} = await settings().select("value,updated_at").eq("key", KEY).maybeSingle();
@@ -61,12 +89,18 @@ export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll })
   const title = t("Appels", "Calls");
   const today = () => localIso(new Date());
   const ids = state.items.map(i => i.id).filter(Number.isSafeInteger);
-  const fields = "id,full_name,kind,deceased,call_every_days,call_due_on,last_call";
-  const result = await fetchAll(() => {
+  let fields = "id,full_name,kind,deceased,call_every_days,call_due_on,last_call,created_at";
+  const loadQueue = () => fetchAll(() => {
     const q = sb.from("person").select(fields);
     return (ids.length ? q.or("call_every_days.not.is.null,id.in.(" + ids.join(",") + ")")
       : q.not("call_every_days", "is", null)).order("id");
   });
+  let result = await loadQueue();
+  // Some installations add a deceased flag to the person view.
+  if (result.error?.code === "42703" && result.error.message.includes("deceased")) {
+    fields = fields.replace(",deceased", "");
+    result = await loadQueue();
+  }
   if (result.error) throw result.error;
   const people = result.data;
   const numbers = new Map();
@@ -92,6 +126,22 @@ export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll })
     <a class="btn" href="./?cadences">${t("Fréquences et historique","Schedule & history")}</a>
   </nav></header>
   <div class="agenda">
+    <div class="call-picker">
+      <input type="search" autocomplete="off" spellcheck="false" aria-label="${t("Rechercher un contact","Search contacts")}"
+        placeholder="${t("Rechercher un contact","Search contacts")}">
+      <div class="matches"></div>
+      <form hidden>
+        <fieldset>
+          <div class="choice"><b></b><button type="button" class="btn btn-ghost cancel">${t("Annuler","Cancel")}</button></div>
+          <div class="presets">${[7,14,30,60].map(n => `<button type="button" class="btn" data-days="${n}">${n} ${t("j","d")}</button>`).join("")}</div>
+          <label>${t("Tous les","Every")} <input type="number" inputmode="numeric" name="days" min="1" max="36500" step="1" required> ${t("jours","days")}</label>
+          <output aria-live="polite"></output>
+          <button type="submit" class="btn btn-primary"></button>
+        </fieldset>
+      </form>
+      <p class="hint" aria-live="polite"></p>
+    </div>
+
     <h1>${title} <small></small></h1>
     <p>${t("Glisse la poignée pour changer de jour. Coche après l’appel.","Drag the handle to change days. Check off a call when done.")}</p>
     <ol></ol><div role="status" aria-live="polite"></div>
@@ -117,7 +167,8 @@ export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll })
         day === plusDay(renderedDay) ? t("Demain","Tomorrow") : date(day,{weekday:"short"});
       const contact = wa ? "WhatsApp" : tel ? t("Téléphone","Phone") : t("Numéro manquant","No number");
       const link = tel ? `<a class="contact" href="${wa || tel}" referrerpolicy="no-referrer">` : '<div class="contact">';
-      const frequency = p.call_every_days ? t("tous les ","every ") + p.call_every_days + t(" j","d") : t("une fois","once");
+      const frequency = p.call_every_days === 1 ? t("chaque jour","daily")
+        : p.call_every_days ? t("tous les ","every ") + p.call_every_days + t(" j","d") : t("une fois","once");
       return `<li data-i="${i}" class="${day === renderedDay ? "now" : ""}">
         <time datetime="${day}">${label}<b>${short(day)}</b></time>
         <div class="entry">
@@ -128,6 +179,7 @@ export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll })
           ${!p.call_every_days ? `<button class="remove" aria-label="${t("Retirer","Remove")} ${name}">×</button>` : ""}
         </div></li>`;
     }).join("");
+    if (selected) updatePreview();
     status.textContent = rows.length ? "" : t("Aucun appel prévu.","No calls scheduled.");
   }
 
@@ -149,6 +201,152 @@ export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll })
     catch (e) { render(); status.textContent = e.message; toast(e.message,"err"); }
     finally { busy = false; root.removeAttribute("aria-busy"); }
   }
+  const picker = root.querySelector(".call-picker");
+  const search = picker.querySelector("input[type=search]");
+  const matches = picker.querySelector(".matches");
+  const form = picker.querySelector("form");
+  const interval = form.elements.days;
+  const submit = form.querySelector("[type=submit]");
+  const preview = form.querySelector("output");
+  const hint = picker.querySelector(".hint");
+  let directory, selected, request = 0;
+
+  // Fetch only names and disambiguation fields, once per visit and only on demand.
+  function loadDirectory() {
+    const columns = "id,full_name,kind,current_org,city" + (fields.includes("deceased") ? ",deceased" : "");
+    return directory ??= fetchAll(() => sb.from("person").select(columns).order("id"));
+  }
+
+  search.onfocus = loadDirectory;
+  search.oninput = async () => {
+    const token = ++request;
+    matches.replaceChildren();
+    hint.textContent = "";
+    if (!search.value.trim()) return;
+    hint.textContent = t("Recherche…","Searching…");
+    const result = await loadDirectory();
+    if (token !== request) return;
+    if (result.error) {
+      directory = null;
+      hint.textContent = t("Recherche indisponible. Réessaie.","Search unavailable. Try again.");
+      return;
+    }
+    const hits = searchPeople(result.data, search.value);
+    hint.textContent = hits.length ? "" : t("Aucun contact trouvé.","No matching contact.");
+    const names = new Set(), duplicates = new Set();
+    for (const p of hits) {
+      if (names.has(p.full_name)) duplicates.add(p.full_name);
+      names.add(p.full_name);
+    }
+    const exact = folded(search.value);
+    const limit = Math.max(40, hits.filter(p => folded(p.full_name) === exact).length);
+    if (hits.length > limit) hint.textContent = t("Précise le nom pour affiner la recherche.","Type more of the name to narrow the results.");
+    for (const p of hits.slice(0,limit)) {
+      const row = document.createElement("button");
+      row.type = "button";
+      const other = duplicates.has(p.full_name);
+      const detail = [p.current_org,p.city,other && "#" + p.id].filter(Boolean).join(" · ");
+      row.innerHTML = `<span>${esc(p.full_name)}</span><span>${esc(detail)}</span>`;
+      row.onclick = () => selectPerson(p);
+      matches.append(row);
+    }
+    matches.scrollTop = 0;
+  };
+
+  function resetPicker() {
+    request++;
+    selected = null;
+    search.value = "";
+    search.hidden = false;
+    form.hidden = true;
+    matches.replaceChildren();
+    hint.textContent = "";
+  }
+
+  async function selectPerson(person) {
+    const token = ++request;
+    search.value = person.full_name;
+    matches.replaceChildren();
+    hint.textContent = t("Chargement…","Loading…");
+    const [record, contacts] = await Promise.all([
+      sb.from("person").select(fields).eq("id",person.id).single(),
+      sb.from("identifiers").select("kind,value").eq("person_id",person.id)
+        .in("kind",["phone","whatsapp"]).order("value")
+    ]);
+    if (token !== request) return;
+    const p = record.data;
+    if (record.error || contacts.error || !p || p.deceased || p.kind === "agent") {
+      hint.textContent = t("Contact indisponible. Relance la recherche.","Contact unavailable. Search again.");
+      return;
+    }
+    selected = p;
+    numbers.set(p.id, contacts.data);
+    search.hidden = true;
+    hint.textContent = "";
+    form.hidden = false;
+    form.querySelector("b").textContent = p.full_name;
+    interval.value = p.call_every_days || 14;
+    submit.textContent = p.call_every_days ? t("Enregistrer","Save") : t("Ajouter la récurrence","Add recurring call");
+    updatePreview();
+  }
+
+  function proposed() {
+    const p = withCadence(selected, interval.valueAsNumber);
+    const next = people.filter(other => other.id !== p.id).concat(p);
+    return calendar(next, state.items, today()).find(r => r.p.id === p.id);
+  }
+
+  function updatePreview() {
+    for (const button of form.querySelectorAll("[data-days]")) {
+      button.setAttribute("aria-pressed", button.dataset.days === interval.value);
+    }
+    submit.disabled = !interval.validity.valid || interval.valueAsNumber === selected.call_every_days;
+    preview.textContent = interval.validity.valid
+      ? t("Prochain appel le ","Next call on ") + date(proposed().day,{day:"numeric",month:"long",year:"numeric"})
+      : t("Choisis un nombre entier de jours.","Choose a whole number of days.");
+  }
+  interval.oninput = updatePreview;
+  form.onclick = e => {
+    if (e.target.dataset.days) {
+      interval.value = e.target.dataset.days;
+      updatePreview();
+    }
+  };
+  form.querySelector(".cancel").onclick = resetPicker;
+  picker.onkeydown = e => {
+    if (e.key === "Escape" && !busy) { resetPicker(); search.focus(); }
+    if (e.target === search && e.key === "ArrowDown" && matches.firstChild) {
+      e.preventDefault();
+      matches.firstChild.focus();
+    }
+  };
+  form.onsubmit = e => {
+    e.preventDefault();
+    if (busy || !selected || submit.disabled) return;
+    const {p,day} = proposed();
+    change(async () => {
+      form.querySelector("fieldset").disabled = true;
+      try {
+        const query = sb.from("people").update({call_every_days:p.call_every_days}).eq("id",p.id);
+        const guard = selected.call_every_days == null ? query.is("call_every_days",null)
+          : query.eq("call_every_days",selected.call_every_days);
+        const saved = await guard.select("id").maybeSingle();
+        if (saved.error || !saved.data) {
+          hint.textContent = t("Fréquence non enregistrée. Relance la recherche.","Could not save. Search again.");
+          return;
+        }
+        const previous = people.find(other => other.id === p.id);
+        if (previous) Object.assign(previous,p);
+        else people.push(p);
+        resetPicker();
+        render();
+        toast(p.full_name + " · " + short(day));
+      } finally {
+        form.querySelector("fieldset").disabled = false;
+      }
+    });
+  };
+
   function reorder(from,to,keyboard = false) {
     if (from === to || !rows[to]) return;
     change(async () => {
@@ -179,6 +377,7 @@ export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll })
         person_id:p.id, happened_on:day, channel:"call", source:"dashboard"
       }).select("id").single();
       if (error) throw error;
+      if (selected?.id === p.id) resetPicker();
       p.last_call = day;
       if (p.call_every_days) p.call_due_on = new Date(Date.parse(day) + p.call_every_days * 86400000).toISOString().slice(0,10);
       render();

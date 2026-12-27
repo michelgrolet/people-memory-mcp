@@ -31,7 +31,7 @@ Color. Amber marks today and green identifies WhatsApp.
 #callCalendar .contact {flex:1; min-width:0; color:var(--txt2); font-size:13px; padding:6px 0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden}
 #callCalendar strong {display:block; color:var(--txt); font-size:18px; font-weight:600; overflow:hidden; text-overflow:ellipsis}
 #callCalendar .wa {color:var(--ok)}
-#callCalendar button, #callCalendar .dial {background:none; border:none; display:grid; place-items:center; width:44px; height:48px; color:var(--txt2); cursor:pointer; font-size:23px}
+#callCalendar .entry button, #callCalendar .dial {background:none; border:none; display:grid; place-items:center; width:44px; height:48px; color:var(--txt2); cursor:pointer; font-size:23px}
 #callCalendar .grip {touch-action:none; cursor:grab; user-select:none; -webkit-touch-callout:none; height:100%}
 #callCalendar .moving .grip {cursor:grabbing}
 #callCalendar .icon {width:20px; height:20px}
@@ -40,7 +40,7 @@ Color. Amber marks today and green identifies WhatsApp.
 #callCalendar .agenda {padding-bottom:calc(50px + env(safe-area-inset-bottom))}
 #callCalendar[aria-busy] .entry {pointer-events:none}
 @media (hover:hover) {
-  #callCalendar a:hover strong, #callCalendar button:hover, #callCalendar .dial:hover {color:var(--accent2)}
+  #callCalendar a:hover strong, #callCalendar .entry button:hover, #callCalendar .dial:hover {color:var(--accent2)}
   #callCalendar .done:hover {color:var(--ok)}
 }
 @media (max-width:540px) {
@@ -63,3 +63,26 @@ Color. Amber marks today and green identifies WhatsApp.
   #callCalendar .entry:not(:has(.dial)) .contact {grid-column:2/4}
 }
 @media(prefers-reduced-motion:reduce) {#callCalendar .entry {transition:none}}
+
+#callCalendar .call-picker {margin-top:14px}
+#callCalendar .call-picker input {
+  background:var(--surface); color:var(--txt); border:1px solid var(--line2);
+  border-radius:var(--r-md); font:inherit; font-size:16px; height:48px; padding:0 12px;
+}
+#callCalendar .call-picker input[type=search] {width:100%}
+#callCalendar .matches {max-height:36dvh; overflow:auto; overscroll-behavior:contain}
+#callCalendar .matches button {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 12px;
+  min-height:50px; width:100%; padding:8px 12px; text-align:left; font:inherit; font-size:16px;
+  background:none; border:none; border-bottom:1px solid var(--line); cursor:pointer; color:var(--txt);
+}
+#callCalendar .matches button:hover {background:var(--surface2)}
+#callCalendar .matches button span:last-child, #callCalendar output {color:var(--txt2); font-size:14px}
+#callCalendar fieldset {border:0; min-width:0; display:grid; gap:12px}
+#callCalendar .choice {display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:19px; overflow-wrap:anywhere}
+#callCalendar .presets {display:grid; grid-template-columns:repeat(4,1fr); gap:8px}
+#callCalendar .call-picker .btn {min-height:44px; justify-content:center; font-size:15px}
+#callCalendar .presets [aria-pressed=true] {border-color:var(--accent); color:var(--accent2); background:var(--accent-dim)}
+#callCalendar .call-picker input[type=number] {text-align:center; width:94px; margin-inline:4px}
+#callCalendar .call-picker button:disabled {opacity:.55; cursor:default}
+#callCalendar .hint:not(:empty) {margin-top:10px}
