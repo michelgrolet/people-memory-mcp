@@ -6,6 +6,8 @@ All notable changes to People Memory are documented here.
 
 ### Added
 
+- **Audit log.** `audit_log` records every write to the graph: when, which table and person, the
+  row before and after, and which writer (MCP, dashboard, import) did it. Owner only, read only.
 - **Call cadence.** A person can carry how often you want to actually talk to them, in days. The
   clock reads the interactions: a call, a video call or time spent in person resets it, a message
   does not. The dashboard shows the state on the card and lists who is due under Insights, with a
