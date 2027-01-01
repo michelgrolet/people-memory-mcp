@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calendar, move, scheduleOnce, destinations, searchPeople, withCadence } from "../calls.mjs";
+import { calendar, move, scheduleOnce, stopRecurring, destinations, searchPeople, withCadence } from "../calls.mjs";
 
 const contact = (id, fields = {}) => ({id, full_name: "Test " + id, ...fields});
 const slot = (id, day, base = "/") => ({id, day, base});
@@ -114,4 +114,43 @@ test("a one-time call can be moved and removed independently of a recurring call
   assert.deepEqual(dates(calendar([person],changed,today)),["2027-04-03","2027-04-10"]);
   assert.deepEqual(dates(calendar([person],changed.filter(i => !i.extra),today)),["2027-04-03"]);
   assert.equal(person.call_every_days,7);
+});
+
+
+test("stop recurring clears its reserved date but preserves an extra call and other contacts", async () => {
+  const p = contact(1,{call_every_days:7,call_due_on:"2027-04-03",last_call:"2027-03-27"});
+  const extra = {id:1,day:"2027-04-10",extra:true};
+  // The recurring date may have originated from a pre-cadence one-time call.
+  const previous = {items:[slot(1,"2027-04-03",today+"/"),extra,slot(2,"2027-04-11")],locale:"fr"};
+  let saved = previous;
+  const writes = [];
+  const result = await stopRecurring(p,previous,async next => {saved=next;},async (id,days) => {writes.push([id,days]);});
+  assert.deepEqual(writes,[[1,7]]);
+  assert.equal(result.call_every_days,null);
+  assert.equal(result.call_due_on,null);
+  assert.equal(result.last_call,today);
+  assert.equal(saved.locale,"fr");
+  assert.deepEqual(saved.items,[extra,previous.items[2]]);
+  assert.deepEqual(dates(calendar([result,contact(2)],saved.items,today)),["2027-04-10","2027-04-11"]);
+  assert.equal(p.call_every_days,7);
+});
+
+test("stop recurring without reservation writes only the cadence", async () => {
+  const p = contact(1,{call_every_days:7,call_due_on:"2027-04-03"});
+  const next = await stopRecurring(p,{items:[]},async () => {assert.fail("unexpected calendar write");},async () => {});
+  assert.deepEqual(calendar([next],[],today),[]);
+});
+
+test("cadence conflict restores the original reservation", async () => {
+  const p = contact(1,{call_every_days:7,call_due_on:"2027-04-03"});
+  const previous = {items:[slot(1,"2027-04-04","/7")]};
+  const writes = [];
+  await assert.rejects(stopRecurring(p,previous,async next => {writes.push(next);},async () => {throw new Error("conflict");}),/conflict/);
+  assert.deepEqual(writes,[{items:[]},previous]);
+  assert.equal(p.call_every_days,7);
+});
+
+test("calendar conflict prevents clearing a cadence", async () => {
+  const p = contact(1,{call_every_days:7,call_due_on:"2027-04-03"});
+  await assert.rejects(stopRecurring(p,{items:[slot(1,today,"/7")]},async () => {throw new Error("order changed");},async () => {assert.fail("unexpected cadence write");}),/order changed/);
 });

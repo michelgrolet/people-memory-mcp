@@ -52,6 +52,21 @@ export function scheduleOnce(rows, person, day) {
   });
 }
 
+// Stop the cadence and discard only its reserved date. A separately booked
+// one-time call and all past interactions stay intact.
+export async function stopRecurring(person, state, save, clearCadence) {
+  const items = state.items.filter(i => i.id !== person.id || i.extra);
+  const hasReservation = items.length !== state.items.length;
+  if (hasReservation) await save({...state,items});
+  try {
+    await clearCadence(person.id, person.call_every_days);
+  } catch (error) {
+    if (hasReservation) await save(state);
+    throw error;
+  }
+  return {...person,call_every_days:null,call_due_on:null};
+}
+
 // WhatsApp linked-device IDs can look like international numbers. Only use a
 // phone identifier, a phone JID or an explicit +number. Revalidate saved choices.
 export function destinations(identifiers, preferred) {
@@ -205,7 +220,7 @@ export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll })
           ${link}<strong>${name}</strong><span class="${wa ? "wa" : ""}">${contact}</span><span class="frequency"> · ${frequency}</span>${tel ? "</a>" : "</div>"}
           ${wa ? `<a class="dial" href="${tel}" aria-label="${t("Téléphoner à","Phone")} ${name}">${call}</a>` : ""}
           <button class="done" aria-label="${t("Appel fait avec","Log call with")} ${name}"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m7 12 3 3 7-7"/></svg></button>
-          ${isOnce(row) ? `<button class="remove" aria-label="${t("Retirer","Remove")} ${name}">×</button>` : ""}
+          <button type="button" class="remove" title="${isOnce(row) ? t("Retirer cet appel unique","Remove this one-time call") : t("Supprimer la récurrence","Stop recurring calls")}" aria-label="${isOnce(row) ? t("Retirer l’appel unique avec","Remove one-time call with") : t("Supprimer la récurrence avec","Stop recurring calls with")} ${name}">×</button>
         </div></li>`;
     }).join("");
     if (selected) updatePreview();
@@ -428,13 +443,28 @@ export async function showCalendar(root, { sb, esc, toast, localIso, fetchAll })
   list.onclick = e => {
     const button = e.target.closest(".done,.remove");
     if (!button || busy || drag) return;
-    const {p,extra} = rows[button.closest("li").dataset.i];
+    const row = rows[button.closest("li").dataset.i];
+    const {p,extra} = row;
     const removeItem = () => save({...state,items:state.items.filter(i =>
       i.id !== p.id || !!i.extra !== !!extra)});
     if (button.matches(".remove")) {
-      if (!confirm(t("Retirer cet appel avec ","Remove call with ") + p.full_name + " ?")) return;
+      const once = isOnce(row);
+      const message = once ? t("Retirer cet appel unique avec ","Remove this one-time call with ") + p.full_name + " ?"
+        : t("Supprimer tous les futurs appels récurrents avec ","Stop all future recurring calls with ") + p.full_name +
+          t(" ? Les appels déjà enregistrés et les appels uniques sont conservés.","? Past calls and one-time calls are kept.");
+      if (!confirm(message)) return;
       return change(async () => {
-        await removeItem();
+        if (once) await removeItem();
+        else {
+          const updated = await stopRecurring(p, state, save, async (id, days) => {
+            const result = await sb.from("people").update({call_every_days:null}).eq("id",id)
+              .eq("call_every_days",days).select("id").maybeSingle();
+            if (result.error || !result.data) throw new Error(t("Récurrence non supprimée. Recharge la page.","Recurring calls not stopped. Reload the page."));
+          });
+          Object.assign(p, updated);
+          if (selected?.id === p.id) resetPicker();
+          toast(t("Récurrence supprimée","Recurring calls stopped") + " · " + p.full_name);
+        }
         render();
       });
     }
